@@ -1,0 +1,6 @@
+{
+  "name": "Color Reflex Dash",
+  "description": "A fast-paced neon 2D arcade game where you tap to jump a glowing ball through matching color segments of rotating rings.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
