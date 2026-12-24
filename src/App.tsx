@@ -131,7 +131,7 @@ export default function App() {
   );
 
   const whatsappUrl = useMemo(() => {
-    const publicGameUrl = 'https://ais-pre-5qg4spxm3d5a2rpmsg4ive-732099064854.asia-northeast1.run.app';
+    const publicGameUrl = 'https://color-reflex-dash.vercel.app';
     const text = `I scored ${snapshot.score} in Color Reflex Dash! Can you beat my high score? Play here: ${publicGameUrl}`;
     return `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
   }, [snapshot.score]);
