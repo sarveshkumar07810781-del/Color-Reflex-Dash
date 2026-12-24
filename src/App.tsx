@@ -174,24 +174,25 @@ export default function App() {
       {/* Active Gameplay HUD */}
       {snapshot.status === 'PLAYING' && (
         <>
-          <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex flex-col items-center pt-[max(1.25rem,env(safe-area-inset-top))]">
+          <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex flex-col items-center pt-[max(1.1rem,env(safe-area-inset-top))]">
             <div
               key={scoreAnimKey}
-              className={`font-mono text-5xl sm:text-6xl font-bold tracking-tight tabular-nums text-white drop-shadow-[0_4px_18px_rgba(15,23,42,0.85)] ${
+              className={`font-mono text-5xl sm:text-6xl font-bold leading-none tracking-tight tabular-nums text-white drop-shadow-[0_4px_18px_rgba(15,23,42,0.85)] ${
                 snapshot.score > 0 ? 'score-pop' : ''
               }`}
+              aria-label={`Score ${snapshot.score}`}
             >
               {snapshot.score}
             </div>
-            {snapshot.highScore > 0 && (
-              <div className="mt-1 flex items-center gap-1.5 text-xs font-medium tracking-wide text-slate-300/80">
-                <span>Best</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-yellow-300/90">
-                  {snapshot.highScore}
-                </span>
-              </div>
-            )}
+            <div
+              className="mt-1.5 flex items-center gap-1.5 text-xs font-medium tracking-wide text-slate-300/85"
+              aria-label={`Best score ${snapshot.highScore}`}
+            >
+              <span>Best</span>
+              <span className="font-mono font-semibold tabular-nums text-yellow-300">
+                {snapshot.highScore}
+              </span>
+            </div>
           </div>
 
           {!snapshot.hasJumped && (

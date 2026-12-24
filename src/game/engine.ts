@@ -20,11 +20,11 @@ const GRAVITY = 1520;
 const JUMP_VELOCITY = -565;
 const BALL_RADIUS = 11;
 const BALL_HIT_RADIUS = 8;
-const BASE_RING_RADIUS = 88;
-const BASE_RING_THICKNESS = 18;
-const OBSTACLE_SPACING = 345;
+const BASE_RING_RADIUS = 116;
+const BASE_RING_THICKNESS = 16;
+const OBSTACLE_SPACING = 475;
 const START_BALL_Y = 0;
-const FIRST_OBSTACLE_Y = -235;
+const FIRST_OBSTACLE_Y = -265;
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI / 2;
 
@@ -47,6 +47,51 @@ interface AmbientMote {
 function normalizeAngle(angle: number): number {
   const m = angle % TWO_PI;
   return m < 0 ? m + TWO_PI : m;
+}
+
+interface Vec2 {
+  x: number;
+  y: number;
+}
+
+function getPolygonVertices(shape: 'square' | 'triangle', radius: number): Vec2[] {
+  const sides = shape === 'square' ? 4 : 3;
+  const startOffset = shape === 'square' ? Math.PI / 4 : -HALF_PI;
+  const verts: Vec2[] = [];
+  for (let i = 0; i < sides; i++) {
+    const a = startOffset + (TWO_PI * i) / sides;
+    verts.push({ x: Math.cos(a) * radius, y: Math.sin(a) * radius });
+  }
+  return verts;
+}
+
+function distanceToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { dist: number; t: number } {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 0.0001) {
+    return { dist: Math.hypot(px - ax, py - ay), t: 0 };
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  return { dist: Math.hypot(px - cx, py - cy), t };
+}
+
+function shuffleColors(colors: NeonColorId[]): NeonColorId[] {
+  const copy = [...colors];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
 }
 
 function readHighScore(): number {
@@ -99,12 +144,15 @@ export class ColorReflexEngine {
   // Camera & juice
   private cameraY = 0;
   private shakeTime = 0;
+  private shakeDuration = 0.44;
   private shakeIntensity = 0;
   private hitStopTimer = 0;
   private flashAlpha = 0;
   private flashColor = '#ffffff';
   private gameOverDelayTimer = 0;
   private pendingGameOver = false;
+  private lastStarTime = 0;
+  private quickStreak = 0;
 
   // World entities
   private nextId = 1;
@@ -229,6 +277,8 @@ export class ColorReflexEngine {
     this.flashAlpha = 0;
     this.pendingGameOver = false;
     this.gameOverDelayTimer = 0;
+    this.lastStarTime = 0;
+    this.quickStreak = 0;
     this.cameraY = START_BALL_Y - this.getViewHeightWorld() * 0.72;
   }
 
@@ -254,6 +304,8 @@ export class ColorReflexEngine {
     this.flashAlpha = 0;
     this.pendingGameOver = false;
     this.gameOverDelayTimer = 0;
+    this.lastStarTime = 0;
+    this.quickStreak = 0;
 
     this.particles = [];
     this.shockwaves = [];
@@ -325,9 +377,28 @@ export class ColorReflexEngine {
     });
   }
 
-  private pickDifferentColor(current: NeonColorId): NeonColorId {
-    const options = NEON_COLORS.filter((c) => c.id !== current);
-    return options[Math.floor(Math.random() * options.length)].id;
+  private pickNextBallColor(current: NeonColorId, switcherY: number): NeonColorId {
+    // Look ahead to ensure if the next obstacle is a 3-sided triangle, the new color exists on it
+    let upcoming: Obstacle | null = null;
+    for (const obs of this.obstacles) {
+      if (obs.y < switcherY - 40) {
+        if (!upcoming || obs.y > upcoming.y) {
+          upcoming = obs;
+        }
+      }
+    }
+
+    let allowedColors: NeonColorId[] = NEON_COLORS.map((c) => c.id);
+    if (upcoming) {
+      const triangleLayer = upcoming.layers.find((l) => l.shape === 'triangle');
+      if (triangleLayer) {
+        allowedColors = [...triangleLayer.colors];
+      }
+    }
+
+    const different = allowedColors.filter((c) => c !== current);
+    const pool = different.length > 0 ? different : allowedColors;
+    return pool[Math.floor(Math.random() * pool.length)];
   }
 
   private spawnNextObstacle(y: number): void {
@@ -336,86 +407,164 @@ export class ColorReflexEngine {
     this.highestObstacleY = y;
 
     // Progressive speed curve: accessible start, thrilling high-score climb
-    const baseSpeed = Math.min(3.3, 1.28 + idx * 0.085);
+    const baseSpeed = Math.min(3.15, 1.24 + idx * 0.075);
     const direction: 1 | -1 = idx % 2 === 0 ? 1 : -1;
 
     let pattern: Obstacle['pattern'] = 'single';
     const layers: RingLayer[] = [];
 
     if (idx === 0) {
-      // Align first obstacle so matching color is easy to spot
       pattern = 'single';
-      const initialAngle = Math.random() * TWO_PI;
       layers.push({
+        shape: 'circle',
         radius: BASE_RING_RADIUS,
         thickness: BASE_RING_THICKNESS,
-        angle: initialAngle,
-        baseSpeed: 1.25,
+        angle: Math.random() * TWO_PI,
+        baseSpeed: 1.2,
         direction: 1,
         mode: 'steady',
         phase: 0,
         reverseFreq: 0,
         colors: [...BASE_COLOR_ORDER],
       });
-    } else if (idx >= 3 && idx % 3 === 1 && idx < 8) {
-      // Introduce smooth reverse-rotation pattern
+    } else if (idx === 3) {
+      // Early taste of reverse-rotation circle
       pattern = 'reverse';
       layers.push({
+        shape: 'circle',
         radius: BASE_RING_RADIUS,
         thickness: BASE_RING_THICKNESS,
         angle: Math.random() * TWO_PI,
-        baseSpeed: baseSpeed * 1.18,
+        baseSpeed: baseSpeed * 1.15,
         direction,
         mode: 'reverse',
         phase: Math.random() * TWO_PI,
-        reverseFreq: 0.34 + Math.min(0.24, idx * 0.012),
+        reverseFreq: 0.34,
         colors: [...BASE_COLOR_ORDER],
       });
-    } else if (idx >= 6 && idx % 4 === 2) {
-      // Double concentric counter-rotating ring
-      pattern = 'double';
-      const startAngle = Math.random() * TWO_PI;
-      const doubleSpeed = Math.min(2.45, 1.2 + idx * 0.045);
+    } else if (idx === 5) {
+      // Immediately introduce rotating Square right after reaching score 5
+      pattern = 'square';
       layers.push({
-        radius: 109,
-        thickness: 15,
-        angle: startAngle,
-        baseSpeed: doubleSpeed * 0.92,
+        shape: 'square',
+        radius: 144,
+        thickness: 16,
+        angle: Math.random() * TWO_PI,
+        baseSpeed: baseSpeed * 0.9,
         direction,
-        mode: idx >= 14 ? 'reverse' : 'steady',
-        phase: Math.random() * TWO_PI,
-        reverseFreq: 0.28,
-        colors: [...BASE_COLOR_ORDER],
-      });
-      layers.push({
-        radius: 75,
-        thickness: 15,
-        angle: startAngle + Math.PI * 0.5,
-        baseSpeed: doubleSpeed * 1.08,
-        direction: direction === 1 ? -1 : 1,
         mode: 'steady',
         phase: 0,
         reverseFreq: 0,
         colors: [...BASE_COLOR_ORDER],
       });
-    } else if (idx >= 8 && idx % 2 === 1) {
-      // More frequent reverse-rotation waves at higher scores
-      pattern = 'reverse';
+    } else if (idx === 6) {
+      // Immediately introduce rotating Triangle right after the first Square
+      pattern = 'triangle';
       layers.push({
-        radius: BASE_RING_RADIUS,
-        thickness: BASE_RING_THICKNESS,
+        shape: 'triangle',
+        radius: 148,
+        thickness: 16,
         angle: Math.random() * TWO_PI,
-        baseSpeed: baseSpeed * 1.25,
-        direction,
-        mode: 'reverse',
-        phase: Math.random() * TWO_PI,
-        reverseFreq: 0.38 + Math.min(0.32, idx * 0.015),
-        colors: [...BASE_COLOR_ORDER],
+        baseSpeed: baseSpeed * 0.92,
+        direction: direction === 1 ? -1 : 1,
+        mode: 'steady',
+        phase: 0,
+        reverseFreq: 0,
+        colors: shuffleColors([...BASE_COLOR_ORDER]).slice(0, 3),
       });
+    } else if (idx >= 7) {
+      // Rich variety after score 5: circles, squares, triangles, reverse-rotation, double rings
+      const cycle = (idx - 7) % 5;
+      if (cycle === 0) {
+        pattern = 'double';
+        const startAngle = Math.random() * TWO_PI;
+        const doubleSpeed = Math.min(2.25, 1.15 + idx * 0.038);
+        layers.push({
+          shape: 'circle',
+          radius: 136,
+          thickness: 15,
+          angle: startAngle,
+          baseSpeed: doubleSpeed * 0.9,
+          direction,
+          mode: idx >= 15 ? 'reverse' : 'steady',
+          phase: Math.random() * TWO_PI,
+          reverseFreq: 0.28,
+          colors: [...BASE_COLOR_ORDER],
+        });
+        layers.push({
+          shape: 'circle',
+          radius: 98,
+          thickness: 15,
+          angle: startAngle + HALF_PI,
+          baseSpeed: doubleSpeed * 1.04,
+          direction: direction === 1 ? -1 : 1,
+          mode: 'steady',
+          phase: 0,
+          reverseFreq: 0,
+          colors: [...BASE_COLOR_ORDER],
+        });
+      } else if (cycle === 1) {
+        pattern = 'square';
+        layers.push({
+          shape: 'square',
+          radius: 144,
+          thickness: 16,
+          angle: Math.random() * TWO_PI,
+          baseSpeed: baseSpeed * 0.92,
+          direction,
+          mode: idx >= 12 ? 'reverse' : 'steady',
+          phase: Math.random() * TWO_PI,
+          reverseFreq: 0.32 + Math.min(0.22, idx * 0.01),
+          colors: [...BASE_COLOR_ORDER],
+        });
+      } else if (cycle === 2) {
+        pattern = 'reverse';
+        layers.push({
+          shape: 'circle',
+          radius: BASE_RING_RADIUS,
+          thickness: BASE_RING_THICKNESS,
+          angle: Math.random() * TWO_PI,
+          baseSpeed: baseSpeed * 1.15,
+          direction,
+          mode: 'reverse',
+          phase: Math.random() * TWO_PI,
+          reverseFreq: 0.36 + Math.min(0.28, idx * 0.012),
+          colors: [...BASE_COLOR_ORDER],
+        });
+      } else if (cycle === 3) {
+        pattern = 'triangle';
+        layers.push({
+          shape: 'triangle',
+          radius: 148,
+          thickness: 16,
+          angle: Math.random() * TWO_PI,
+          baseSpeed: baseSpeed * 0.94,
+          direction,
+          mode: idx >= 14 ? 'reverse' : 'steady',
+          phase: Math.random() * TWO_PI,
+          reverseFreq: 0.34,
+          colors: shuffleColors([...BASE_COLOR_ORDER]).slice(0, 3),
+        });
+      } else {
+        pattern = 'single';
+        layers.push({
+          shape: 'circle',
+          radius: BASE_RING_RADIUS,
+          thickness: BASE_RING_THICKNESS,
+          angle: Math.random() * TWO_PI,
+          baseSpeed: baseSpeed * 1.05,
+          direction,
+          mode: 'steady',
+          phase: 0,
+          reverseFreq: 0,
+          colors: [...BASE_COLOR_ORDER],
+        });
+      }
     } else {
-      // Classic steady rotating ring getting faster over time
+      // Score 1–4: Classic steady rotating circle ramping up in speed
       pattern = 'single';
       layers.push({
+        shape: 'circle',
         radius: BASE_RING_RADIUS,
         thickness: BASE_RING_THICKNESS,
         angle: Math.random() * TWO_PI,
@@ -435,7 +584,7 @@ export class ColorReflexEngine {
       pattern,
     });
 
-    // Place a glowing star right in the center of the ring
+    // Place a glowing star right in the center of the obstacle
     this.stars.push({
       id: this.nextId++,
       y,
@@ -444,7 +593,7 @@ export class ColorReflexEngine {
       radius: 13,
     });
 
-    // Place a color switcher orb halfway above every obstacle
+    // Place a color switcher orb comfortably halfway above every obstacle
     this.switchers.push({
       id: this.nextId++,
       y: y - OBSTACLE_SPACING * 0.5,
@@ -460,8 +609,9 @@ export class ColorReflexEngine {
     this.pendingGameOver = true;
     this.gameOverDelayTimer = 0.58;
     this.hitStopTimer = 0.055;
-    this.shakeTime = 0.38;
-    this.shakeIntensity = 12;
+    this.shakeDuration = 0.44;
+    this.shakeTime = this.shakeDuration;
+    this.shakeIntensity = 13;
     this.flashAlpha = 0.42;
     this.flashColor = COLOR_MAP[this.ballColor].hex;
 
@@ -659,6 +809,15 @@ export class ColorReflexEngine {
             lineWidth: 2.5,
           });
 
+          // Quick-pass streak detection for exciting hype pop-ups
+          const sinceLast = this.lastStarTime > 0 ? this.elapsed - this.lastStarTime : Infinity;
+          this.lastStarTime = this.elapsed;
+          if (sinceLast <= 2.75) {
+            this.quickStreak += 1;
+          } else {
+            this.quickStreak = 0;
+          }
+
           this.floatingScores.push({
             x: 0,
             y: star.y - 16,
@@ -667,7 +826,30 @@ export class ColorReflexEngine {
             color: '#fef08a',
             life: 0,
             maxLife: 0.65,
+            fontSize: 18,
           });
+
+          if (this.quickStreak >= 1) {
+            const callouts: Array<{ text: string; color: string }> = [
+              { text: 'NICE!', color: '#22d3ee' },
+              { text: 'GREAT!', color: '#4ade80' },
+              { text: 'AWESOME!', color: '#f472b6' },
+              { text: 'BLAZING!', color: '#facc15' },
+              { text: 'UNSTOPPABLE!', color: '#fde047' },
+            ];
+            const pick = callouts[Math.min(this.quickStreak - 1, callouts.length - 1)];
+            this.floatingScores.push({
+              x: 0,
+              y: star.y - 46,
+              vy: -56,
+              text: pick.text,
+              color: pick.color,
+              life: 0,
+              maxLife: 0.88,
+              fontSize: 22,
+              isCallout: true,
+            });
+          }
         }
       }
 
@@ -676,7 +858,7 @@ export class ColorReflexEngine {
         if (sw.used) continue;
         if (Math.abs(this.ballY - sw.y) <= BALL_RADIUS + sw.radius + 3) {
           sw.used = true;
-          this.ballColor = this.pickDifferentColor(this.ballColor);
+          this.ballColor = this.pickNextBallColor(this.ballColor, sw.y);
           this.sound.playColorSwitch();
           this.emitSnapshot();
 
@@ -790,38 +972,74 @@ export class ColorReflexEngine {
   }
 
   private checkRingCollisions(): void {
-    const seamForgiveness = 0.045; // tiny forgiving buffer right at segment borders
+    const seamForgiveness = 0.045; // tiny forgiving buffer right at circle segment borders
 
     for (const obs of this.obstacles) {
       const dy = this.ballY - obs.y;
       const dist = Math.abs(dy);
 
       for (const layer of obs.layers) {
-        const innerR = layer.radius - layer.thickness / 2;
-        const outerR = layer.radius + layer.thickness / 2;
+        if (layer.shape === 'circle') {
+          const innerR = layer.radius - layer.thickness / 2;
+          const outerR = layer.radius + layer.thickness / 2;
 
-        // Check overlap with ring band
-        if (dist + BALL_HIT_RADIUS > innerR && dist - BALL_HIT_RADIUS < outerR) {
-          if (dist < 1) continue;
-          const contactAngle = dy < 0 ? -HALF_PI : HALF_PI;
-          const relAngle = normalizeAngle(contactAngle - layer.angle);
-          const segIndex = Math.floor(relAngle / HALF_PI) % 4;
-          const segColor = layer.colors[segIndex];
+          if (dist + BALL_HIT_RADIUS > innerR && dist - BALL_HIT_RADIUS < outerR) {
+            if (dist < 1) continue;
+            const contactAngle = dy < 0 ? -HALF_PI : HALF_PI;
+            const relAngle = normalizeAngle(contactAngle - layer.angle);
+            const segIndex = Math.floor(relAngle / HALF_PI) % 4;
+            const segColor = layer.colors[segIndex];
 
-          if (segColor !== this.ballColor) {
-            // Check slight forgiveness near segment seams
-            const withinSeg = relAngle - segIndex * HALF_PI;
-            const prevIdx = (segIndex + 3) % 4;
-            const nextIdx = (segIndex + 1) % 4;
-            const nearPrevSafe =
-              withinSeg < seamForgiveness && layer.colors[prevIdx] === this.ballColor;
-            const nearNextSafe =
-              HALF_PI - withinSeg < seamForgiveness && layer.colors[nextIdx] === this.ballColor;
+            if (segColor !== this.ballColor) {
+              const withinSeg = relAngle - segIndex * HALF_PI;
+              const prevIdx = (segIndex + 3) % 4;
+              const nextIdx = (segIndex + 1) % 4;
+              const nearPrevSafe =
+                withinSeg < seamForgiveness && layer.colors[prevIdx] === this.ballColor;
+              const nearNextSafe =
+                HALF_PI - withinSeg < seamForgiveness && layer.colors[nextIdx] === this.ballColor;
 
-            if (!nearPrevSafe && !nearNextSafe) {
-              this.triggerGameOver();
-              return;
+              if (!nearPrevSafe && !nearNextSafe) {
+                this.triggerGameOver();
+                return;
+              }
             }
+          }
+        } else {
+          // Quick bounding reject before exact polygon segment check
+          const maxBound = layer.radius + layer.thickness / 2 + BALL_HIT_RADIUS + 4;
+          if (dist > maxBound) continue;
+
+          // Transform ball center (0, dy) into obstacle's rotated local frame (-layer.angle)
+          const sinA = Math.sin(layer.angle);
+          const cosA = Math.cos(layer.angle);
+          const lx = dy * sinA;
+          const ly = dy * cosA;
+
+          const verts = getPolygonVertices(layer.shape, layer.radius);
+          const hitThreshold = layer.thickness / 2 + BALL_HIT_RADIUS - 0.5;
+          let hitWrongEdge = false;
+          let nearMatchingCorner = false;
+
+          for (let i = 0; i < verts.length; i++) {
+            const v1 = verts[i];
+            const v2 = verts[(i + 1) % verts.length];
+            const { dist: segDist, t } = distanceToSegment(lx, ly, v1.x, v1.y, v2.x, v2.y);
+
+            if (segDist < hitThreshold) {
+              if (layer.colors[i] === this.ballColor) {
+                if (t < 0.16 || t > 0.84) {
+                  nearMatchingCorner = true;
+                }
+              } else {
+                hitWrongEdge = true;
+              }
+            }
+          }
+
+          if (hitWrongEdge && !nearMatchingCorner) {
+            this.triggerGameOver();
+            return;
           }
         }
       }
@@ -854,11 +1072,12 @@ export class ColorReflexEngine {
     // Subtle ambient parallax dust motes
     this.renderAmbientMotes(ctx);
 
-    // Apply micro screen shake
+    // Apply crisp decaying screen shake on Game Over
     let shakeX = 0;
     let shakeY = 0;
     if (this.shakeTime > 0) {
-      const decay = this.shakeTime / 0.38;
+      const norm = this.shakeTime / this.shakeDuration;
+      const decay = norm * norm;
       shakeX = (Math.random() - 0.5) * 2 * this.shakeIntensity * decay;
       shakeY = (Math.random() - 0.5) * 2 * this.shakeIntensity * decay;
     }
@@ -945,7 +1164,8 @@ export class ColorReflexEngine {
 
     // Outer ambient rotating ring framing the title gently
     this.renderRingLayer(ctx, 0, centerRingY, {
-      radius: 112,
+      shape: 'circle',
+      radius: 132,
       thickness: 14,
       angle: this.menuOuterAngle,
       baseSpeed: 0,
@@ -958,7 +1178,8 @@ export class ColorReflexEngine {
 
     // Inner bright rotating ring
     this.renderRingLayer(ctx, 0, centerRingY, {
-      radius: 78,
+      shape: 'circle',
+      radius: 96,
       thickness: 15,
       angle: this.menuRingAngle,
       baseSpeed: 0,
@@ -978,25 +1199,20 @@ export class ColorReflexEngine {
 
   private renderBestMarker(ctx: CanvasRenderingContext2D): void {
     if (this.highScore <= 0) return;
-    const bestY = FIRST_OBSTACLE_Y - (this.highScore - 1) * OBSTACLE_SPACING - 60;
+    const bestY = FIRST_OBSTACLE_Y - (this.highScore - 1) * OBSTACLE_SPACING - 75;
     const viewH = this.getViewHeightWorld();
     if (bestY < this.cameraY - 80 || bestY > this.cameraY + viewH + 80) return;
 
+    // Subtle visual threshold line without duplicate "Best" text label
     ctx.save();
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.28)';
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.24)';
     ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 6]);
+    ctx.setLineDash([6, 8]);
     ctx.beginPath();
-    ctx.moveTo(-165, bestY);
-    ctx.lineTo(165, bestY);
+    ctx.moveTo(-155, bestY);
+    ctx.lineTo(155, bestY);
     ctx.stroke();
     ctx.setLineDash([]);
-
-    ctx.fillStyle = 'rgba(253, 224, 71, 0.72)';
-    ctx.font = '600 11px "JetBrains Mono", monospace';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`BEST · ${this.highScore}`, 164, bestY - 5);
     ctx.restore();
   }
 
@@ -1051,33 +1267,64 @@ export class ColorReflexEngine {
     ctx.translate(cx, cy);
     ctx.rotate(layer.angle);
     ctx.globalAlpha = alpha;
-    ctx.lineCap = 'butt';
 
-    // Draw the 4 vibrant neon segments
-    for (let i = 0; i < 4; i++) {
-      const start = i * HALF_PI;
-      const end = start + HALF_PI;
-      const colorDef = COLOR_MAP[layer.colors[i]];
+    if (layer.shape === 'circle') {
+      ctx.lineCap = 'butt';
+      for (let i = 0; i < layer.colors.length; i++) {
+        const start = i * HALF_PI;
+        const end = start + HALF_PI;
+        const colorDef = COLOR_MAP[layer.colors[i]];
 
-      // Outer neon halo pass
-      ctx.save();
-      ctx.strokeStyle = colorDef.hex;
-      ctx.lineWidth = layer.thickness;
-      ctx.shadowColor = colorDef.hex;
-      ctx.shadowBlur = 16;
-      ctx.beginPath();
-      ctx.arc(0, 0, layer.radius, start, end + 0.008);
-      ctx.stroke();
-      ctx.restore();
+        ctx.save();
+        ctx.strokeStyle = colorDef.hex;
+        ctx.lineWidth = layer.thickness;
+        ctx.shadowColor = colorDef.hex;
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.arc(0, 0, layer.radius, start, end + 0.008);
+        ctx.stroke();
+        ctx.restore();
 
-      // Inner luminous core highlight for crisp neon-tube depth
-      ctx.strokeStyle = colorDef.core;
-      ctx.globalAlpha = alpha * 0.42;
-      ctx.lineWidth = Math.max(2.5, layer.thickness * 0.22);
-      ctx.beginPath();
-      ctx.arc(0, 0, layer.radius, start + 0.03, end - 0.03);
-      ctx.stroke();
-      ctx.globalAlpha = alpha;
+        ctx.strokeStyle = colorDef.core;
+        ctx.globalAlpha = alpha * 0.42;
+        ctx.lineWidth = Math.max(2.5, layer.thickness * 0.22);
+        ctx.beginPath();
+        ctx.arc(0, 0, layer.radius, start + 0.03, end - 0.03);
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
+    } else {
+      // Glowing neon square or triangle edges
+      const verts = getPolygonVertices(layer.shape, layer.radius);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (let i = 0; i < verts.length; i++) {
+        const v1 = verts[i];
+        const v2 = verts[(i + 1) % verts.length];
+        const colorDef = COLOR_MAP[layer.colors[i]];
+
+        ctx.save();
+        ctx.strokeStyle = colorDef.hex;
+        ctx.lineWidth = layer.thickness;
+        ctx.shadowColor = colorDef.hex;
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.moveTo(v1.x, v1.y);
+        ctx.lineTo(v2.x, v2.y);
+        ctx.stroke();
+        ctx.restore();
+
+        // Inner luminous highlight core along each edge
+        ctx.strokeStyle = colorDef.core;
+        ctx.globalAlpha = alpha * 0.45;
+        ctx.lineWidth = Math.max(2.5, layer.thickness * 0.22);
+        ctx.beginPath();
+        ctx.moveTo(v1.x + (v2.x - v1.x) * 0.06, v1.y + (v2.y - v1.y) * 0.06);
+        ctx.lineTo(v1.x + (v2.x - v1.x) * 0.94, v1.y + (v2.y - v1.y) * 0.94);
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
     }
 
     ctx.restore();
@@ -1235,16 +1482,25 @@ export class ColorReflexEngine {
 
   private renderFloatingScores(ctx: CanvasRenderingContext2D): void {
     for (const f of this.floatingScores) {
-      const alpha = Math.max(0, 1 - f.life / f.maxLife);
+      const progress = Math.min(1, f.life / f.maxLife);
+      const alpha = progress < 0.7 ? 1 : Math.max(0, (1 - progress) / 0.3);
+      const popScale = f.isCallout
+        ? progress < 0.18
+          ? 0.65 + (progress / 0.18) * 0.55
+          : 1.2 - (progress - 0.18) * 0.24
+        : 1;
+
       ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.scale(popScale, popScale);
       ctx.globalAlpha = alpha;
       ctx.fillStyle = f.color;
-      ctx.font = '700 18px "Outfit", sans-serif';
+      ctx.font = `${f.isCallout ? 800 : 700} ${f.fontSize ?? 18}px "Outfit", sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.shadowColor = '#facc15';
-      ctx.shadowBlur = 12;
-      ctx.fillText(f.text, f.x, f.y);
+      ctx.shadowColor = f.color;
+      ctx.shadowBlur = f.isCallout ? 18 : 12;
+      ctx.fillText(f.text, 0, 0);
       ctx.restore();
     }
   }

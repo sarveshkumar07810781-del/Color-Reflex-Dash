@@ -48,7 +48,10 @@ export const COLOR_MAP: Record<NeonColorId, NeonColorDef> = {
   lime: NEON_COLORS[3],
 };
 
+export type ObstacleShape = 'circle' | 'square' | 'triangle';
+
 export interface RingLayer {
+  shape: ObstacleShape;
   radius: number;
   thickness: number;
   angle: number;
@@ -57,14 +60,14 @@ export interface RingLayer {
   mode: 'steady' | 'reverse';
   phase: number;
   reverseFreq: number; // cycles per second for reverse oscillation
-  colors: [NeonColorId, NeonColorId, NeonColorId, NeonColorId];
+  colors: NeonColorId[];
 }
 
 export interface Obstacle {
   id: number;
   y: number;
   layers: RingLayer[];
-  pattern: 'single' | 'reverse' | 'double';
+  pattern: 'single' | 'reverse' | 'double' | 'square' | 'triangle';
 }
 
 export interface StarCollectible {
@@ -123,6 +126,8 @@ export interface FloatingScore {
   color: string;
   life: number;
   maxLife: number;
+  fontSize?: number;
+  isCallout?: boolean;
 }
 
 export interface GameSnapshot {
